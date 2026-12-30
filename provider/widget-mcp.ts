@@ -408,22 +408,23 @@ export class WidgetMcpBridge {
 		}
 
 		if (toolName === "roam_read_widget") {
+			const expected = ' Expected arguments: {"widget": string, "version"?: positive integer}.';
 			const extra = Object.keys(rawArgs).filter((k) => k !== "widget" && k !== "version");
 			if (extra.length > 0) {
-				const message = `Unexpected arguments for roam_read_widget: ${extra.join(", ")}`;
+				const message = `Unexpected arguments for roam_read_widget: ${extra.join(", ")}.${expected}`;
 				this.#audit({ conversationId, tool: toolName, ok: false, error: message });
 				return toolError(message);
 			}
 			const widgetId = readWidgetId(rawArgs.widget);
 			if (widgetId === undefined) {
-				const message = "Argument 'widget' must be a non-empty string.";
+				const message = `Argument 'widget' must be a non-empty string.${expected}`;
 				this.#audit({ conversationId, tool: toolName, ok: false, error: message });
 				return toolError(message);
 			}
 			let version: number | undefined;
 			if (rawArgs.version !== undefined) {
 				if (typeof rawArgs.version !== "number" || !Number.isSafeInteger(rawArgs.version) || rawArgs.version < 1) {
-					const message = "Argument 'version' must be a positive integer.";
+					const message = `Argument 'version' must be a positive integer.${expected}`;
 					this.#audit({ conversationId, tool: toolName, widgetId, ok: false, error: message });
 					return toolError(message);
 				}
@@ -441,15 +442,16 @@ export class WidgetMcpBridge {
 		}
 
 		if (toolName === "roam_read_widget_state") {
+			const expected = ' Expected arguments: {"widget": string}.';
 			const extra = Object.keys(rawArgs).filter((k) => k !== "widget");
 			if (extra.length > 0) {
-				const message = `Unexpected arguments for roam_read_widget_state: ${extra.join(", ")}`;
+				const message = `Unexpected arguments for roam_read_widget_state: ${extra.join(", ")}.${expected}`;
 				this.#audit({ conversationId, tool: toolName, ok: false, error: message });
 				return toolError(message);
 			}
 			const widgetId = readWidgetId(rawArgs.widget);
 			if (widgetId === undefined) {
-				const message = "Argument 'widget' must be a non-empty string.";
+				const message = `Argument 'widget' must be a non-empty string.${expected}`;
 				this.#audit({ conversationId, tool: toolName, ok: false, error: message });
 				return toolError(message);
 			}

@@ -149,7 +149,7 @@ function serveNativeAcpProvider(host: FacetHost<PiRoamPrincipal>, self: FacetSel
 						if (!isWidgetsAllowedForConversation(settings.value, conversationId)) {
 							throw new Error("Widget read tools are not permitted in this conversation.");
 						}
-						const callCtx = withAbortSignal(BACKGROUND_CONTEXT, AbortSignal.timeout(WIDGET_READ_TIMEOUT_MS));
+						const callCtx = withAbortSignal(AbortSignal.timeout(WIDGET_READ_TIMEOUT_MS), BACKGROUND_CONTEXT);
 						const res = await runtime.value.host.root(async (rootCtx) => {
 							const ref = await getThingWith(WidgetKind, widgetId as WidgetId, "source", rootCtx);
 							return ref.readVersion(version === undefined ? {} : { version }, rootCtx);
@@ -165,7 +165,7 @@ function serveNativeAcpProvider(host: FacetHost<PiRoamPrincipal>, self: FacetSel
 						if (!isWidgetsAllowedForConversation(settings.value, conversationId)) {
 							throw new Error("Widget read tools are not permitted in this conversation.");
 						}
-						const callCtx = withAbortSignal(BACKGROUND_CONTEXT, AbortSignal.timeout(WIDGET_READ_TIMEOUT_MS));
+						const callCtx = withAbortSignal(AbortSignal.timeout(WIDGET_READ_TIMEOUT_MS), BACKGROUND_CONTEXT);
 						const state = await runtime.value.host.root(async (rootCtx) => {
 							const ref = await getThingWith(WidgetKind, widgetId as WidgetId, "read", rootCtx);
 							return ref.widgetState.value;
