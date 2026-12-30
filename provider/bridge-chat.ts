@@ -18,6 +18,16 @@ import {
 } from "../acp/protocol.ts";
 import { ALLOW_ALL_MODE, type AuthMethod, type StepToolKind } from "../contract.ts";
 import { PLUGIN_VERSION } from "../plugin.ts";
+import type { AcpHttpMcpServer } from "./widget-mcp.ts";
+
+export interface AcpStdioMcpServer {
+	readonly name: string;
+	readonly command: string;
+	readonly args: readonly string[];
+	readonly env: readonly { readonly name: string; readonly value: string }[];
+}
+
+export type AcpMcpServer = AcpHttpMcpServer | AcpStdioMcpServer;
 
 const INIT_TIMEOUT_MS = 30_000;
 const SESSION_OP_TIMEOUT_MS = 30_000;
@@ -148,6 +158,7 @@ export class BridgeChat {
 	readonly #open: () => Promise<BridgePipe>;
 	readonly #folder: string;
 	readonly #authMethod: AuthMethod;
+	readonly #mcpServers: readonly AcpMcpServer[];
 	#resume: string | undefined;
 	#pipe: BridgePipe | undefined;
 	#rpc: JsonRpcSession | undefined;
@@ -181,11 +192,13 @@ export class BridgeChat {
 		readonly folder: string;
 		readonly authMethod: AuthMethod;
 		readonly resume?: string | undefined;
+		readonly mcpServers?: readonly AcpMcpServer[];
 	}) {
 		this.#open = opts.open;
 		this.#folder = opts.folder;
 		this.#authMethod = opts.authMethod;
 		this.#resume = opts.resume;
+		this.#mcpServers = opts.mcpServers ? [...opts.mcpServers] : [];
 	}
 
 	get working(): boolean {
@@ -295,18 +308,18 @@ export class BridgeChat {
 					sessionRaw = supportsResume
 						? await rpc.request<Record<string, unknown>>(
 								"session/resume",
-								{ sessionId: this.#resume, cwd: this.#folder, mcpServers: [] },
+								{ sessionId: this.#resume, cwd: this.#folder, mcpServers: this.#mcpServers },
 								SESSION_OP_TIMEOUT_MS,
 							)
 						: supportsLoad
 							? await rpc.request<Record<string, unknown>>(
 									"session/load",
-									{ sessionId: this.#resume, cwd: this.#folder, mcpServers: [] },
+									{ sessionId: this.#resume, cwd: this.#folder, mcpServers: this.#mcpServers },
 									SESSION_OP_TIMEOUT_MS,
 								)
 							: await rpc.request<Record<string, unknown>>(
 									"session/new",
-									{ cwd: this.#folder, mcpServers: [] },
+									{ cwd: this.#folder, mcpServers: this.#mcpServers },
 									SESSION_OP_TIMEOUT_MS,
 								);
 				} catch (error) {
@@ -314,14 +327,14 @@ export class BridgeChat {
 					this.#resume = undefined;
 					sessionRaw = await rpc.request<Record<string, unknown>>(
 						"session/new",
-						{ cwd: this.#folder, mcpServers: [] },
+						{ cwd: this.#folder, mcpServers: this.#mcpServers },
 						SESSION_OP_TIMEOUT_MS,
 					);
 				}
 			} else {
 				sessionRaw = await rpc.request<Record<string, unknown>>(
 					"session/new",
-					{ cwd: this.#folder, mcpServers: [] },
+					{ cwd: this.#folder, mcpServers: this.#mcpServers },
 					SESSION_OP_TIMEOUT_MS,
 				);
 			}

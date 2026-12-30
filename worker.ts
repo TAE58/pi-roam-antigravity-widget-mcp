@@ -6,6 +6,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import {
+	agentKind,
 	BACKGROUND_CONTEXT,
 	checkValue,
 	contribute,
@@ -15,11 +16,15 @@ import {
 	obj,
 	type PiRoamPrincipal,
 	type Provider,
+	type Reference,
 	type RequestId,
 	str,
 	untilAborted,
+	withAbortSignal,
+	withTicks,
 } from "@earendil-works/pi-roam/v1";
 import type { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
+import { type WidgetId, WidgetKind } from "@earendil-works/pi-roam/v1/html-widgets";
 import {
 	GenerationTask,
 	hook,
@@ -27,11 +32,14 @@ import {
 	RequestSettled,
 	raiseAsAgents,
 	WorkerBusy,
+	WorkerRuntime,
 } from "@earendil-works/pi-roam/v1/worker";
 import { MachineProcesses, type MachineProcessStarter } from "@earendil-works/pi-roam/v1/worker/environments";
 import {
 	againWhen,
 	defineTool,
+	getThingWith,
+	HeldThings,
 	type OpenHarness,
 	SessionHarness,
 	SessionSettings,
@@ -47,21 +55,40 @@ import {
 	STEP_TOOL_NAME,
 	StepArgs,
 } from "./contract.ts";
+import { PLUGIN_VERSION } from "./plugin.ts";
 import { BridgeChat, type BridgePipe, type BridgeStep } from "./provider/bridge-chat.ts";
 import { streamAcpResponse } from "./provider/stream-response.ts";
+import { WidgetMcpBridge, type WidgetSummary } from "./provider/widget-mcp.ts";
 
 const CONV_MARKER = "\u0001antigravity.acp.conv:";
 const IDLE_EVICT_MS = 10 * 60_000;
 const STEP_OUTPUT_MAX = 40_000;
+const WIDGET_KIND_AGENT_NAME = agentKind(WidgetKind.name);
+const WIDGET_READ_TIMEOUT_MS = 15_000;
+
+export function isWidgetsAllowedForConversation(
+	settings: SessionSettings | null | undefined,
+	conversationId: string,
+): boolean {
+	if (settings?.known !== true || settings.ended) return false;
+	const conv = settings.conversations.get(conversationId as ConversationKey);
+	if (Array.isArray(conv?.tools)) {
+		return conv.tools.includes(WIDGET_KIND_AGENT_NAME);
+	}
+	return true;
+}
 
 interface Desk {
 	harness: () => OpenHarness | undefined;
 	starter: () => MachineProcessStarter | undefined;
+	settings: () => SessionSettings | null | undefined;
+	widgetMcp: () => WidgetMcpBridge | undefined;
 }
 
 interface KeptChat {
 	readonly chat: BridgeChat;
 	readonly folder: string;
+	readonly widgetsMcpEnabled: boolean;
 	idle: ReturnType<typeof setTimeout> | undefined;
 }
 
@@ -70,7 +97,12 @@ export default defineFacet((host, self) => {
 });
 
 function serveNativeAcpProvider(host: FacetHost<PiRoamPrincipal>, self: FacetSelf): void {
-	const desk: Desk = { harness: () => undefined, starter: () => undefined };
+	const desk: Desk = {
+		harness: () => undefined,
+		starter: () => undefined,
+		settings: () => undefined,
+		widgetMcp: () => undefined,
+	};
 	const chats = new Map<string, KeptChat>();
 	const steps = new Map<string, BridgeStep>();
 	const learnedCallback = new Map<string, (model: string, size: number) => void>();
@@ -79,6 +111,8 @@ function serveNativeAcpProvider(host: FacetHost<PiRoamPrincipal>, self: FacetSel
 	const reportedSizes = new Set<string>();
 
 	contribute(host, "antigravity.acp.native-desk", (part) => {
+		const runtime = part.registry(WorkerRuntime);
+		const held = part.registry(HeldThings);
 		const harness = part.registry(SessionHarness);
 		const starter = part.registry(MachineProcesses);
 		const settings = part.registry(SessionSettings);
@@ -86,12 +120,74 @@ function serveNativeAcpProvider(host: FacetHost<PiRoamPrincipal>, self: FacetSel
 
 		part.contribute(WorkerBusy, busy);
 		part.onLive(async (ctx) => {
+			const widgetMcp = new WidgetMcpBridge(
+				{
+					isAllowed: (conversationId) => isWidgetsAllowedForConversation(settings.value, conversationId),
+					listWidgets: async (conversationId) => {
+						if (!isWidgetsAllowedForConversation(settings.value, conversationId)) {
+							throw new Error("Widget read tools are not permitted in this conversation.");
+						}
+						const entries = held.value?.things.get(WidgetKind.name) ?? [];
+						const out: WidgetSummary[] = [];
+						for (const entry of entries) {
+							const ref = entry.ref as Reference<typeof WidgetKind.contract>;
+							const readRef = withTicks(ref, "read");
+							const sourceRef = withTicks(ref, "source");
+							if (readRef === undefined && sourceRef === undefined) continue;
+							out.push({
+								id: entry.thing,
+								name: ref.name.value,
+								newestVersion: readRef?.newest.value.version ?? null,
+								writtenAt: readRef?.newest.value.writtenAt ?? null,
+								canReadSource: sourceRef !== undefined,
+								canReadState: readRef !== undefined,
+							});
+						}
+						return out;
+					},
+					readWidget: async (conversationId, widgetId, version) => {
+						if (!isWidgetsAllowedForConversation(settings.value, conversationId)) {
+							throw new Error("Widget read tools are not permitted in this conversation.");
+						}
+						const callCtx = withAbortSignal(BACKGROUND_CONTEXT, AbortSignal.timeout(WIDGET_READ_TIMEOUT_MS));
+						const res = await runtime.value.host.root(async (rootCtx) => {
+							const ref = await getThingWith(WidgetKind, widgetId as WidgetId, "source", rootCtx);
+							return ref.readVersion(version === undefined ? {} : { version }, rootCtx);
+						}, callCtx);
+						return {
+							widget: widgetId,
+							version: res.version,
+							writtenAt: res.writtenAt,
+							html: res.html,
+						};
+					},
+					readWidgetState: async (conversationId, widgetId) => {
+						if (!isWidgetsAllowedForConversation(settings.value, conversationId)) {
+							throw new Error("Widget read tools are not permitted in this conversation.");
+						}
+						const callCtx = withAbortSignal(BACKGROUND_CONTEXT, AbortSignal.timeout(WIDGET_READ_TIMEOUT_MS));
+						const state = await runtime.value.host.root(async (rootCtx) => {
+							const ref = await getThingWith(WidgetKind, widgetId as WidgetId, "read", rootCtx);
+							return ref.widgetState.value;
+						}, callCtx);
+						return {
+							widget: widgetId,
+							revision: state.revision,
+							value: state.value as Record<string, unknown>,
+						};
+					},
+				},
+				{ serverVersion: PLUGIN_VERSION },
+			);
+
 			desk.harness = () => harness.value;
 			desk.starter = () => starter.value;
+			desk.settings = () => settings.value;
+			desk.widgetMcp = () => widgetMcp;
 			const timer = setInterval(() => {
 				for (const [providerId, readStatus] of providerStatus) {
 					if (readStatus() !== "signedIn") {
-						evictChatsForProvider(chats, steps, providerId);
+						evictChatsForProvider(chats, steps, providerId, widgetMcp);
 					}
 				}
 				const working = [...chats.values()].some(({ chat }) => chat.working) ? 1 : 0;
@@ -101,12 +197,14 @@ function serveNativeAcpProvider(host: FacetHost<PiRoamPrincipal>, self: FacetSel
 				await untilAborted(ctx);
 			} finally {
 				clearInterval(timer);
+				desk.widgetMcp = () => undefined;
 				for (const { chat, idle } of chats.values()) {
 					if (idle) clearTimeout(idle);
 					chat.close();
 				}
 				chats.clear();
 				steps.clear();
+				await widgetMcp.close();
 			}
 		});
 
@@ -127,7 +225,7 @@ function serveNativeAcpProvider(host: FacetHost<PiRoamPrincipal>, self: FacetSel
 				});
 				// P1-3: If this provider signed out or lost readiness, immediately evict all cached warm chats.
 				if (ref.info.value.status !== "signedIn") {
-					evictChatsForProvider(chats, steps, thing);
+					evictChatsForProvider(chats, steps, thing, desk.widgetMcp());
 				}
 			}
 			// Evict cached chats for any removed provider thing.
@@ -138,6 +236,7 @@ function serveNativeAcpProvider(host: FacetHost<PiRoamPrincipal>, self: FacetSel
 					kept.chat.close();
 					chats.delete(chatKey);
 					evictStepsForPrefix(steps, `${chatKey}:`);
+					revokeIfNoChatsLeft(chats, chatKey, desk.widgetMcp());
 				}
 			}
 			if (things.length === 0) return {};
@@ -197,7 +296,7 @@ function createNativeProvider(
 			if (checkValue(LaunchPayload, rawLaunch) !== undefined) {
 				// P1-3: Close any warm process cached for this conversation if authorization/launch failed.
 				if (conversation !== undefined) {
-					evictChatsForConversation(chats, steps, conversation);
+					evictChatsForConversation(chats, steps, conversation, desk.widgetMcp());
 				}
 				throw new Error("Antigravity ACP is not configured or not authorized for this session.");
 			}
@@ -216,17 +315,29 @@ function createNativeProvider(
 			let kept = conversation === undefined ? undefined : chats.get(key);
 			let plainTempDir: string | undefined;
 
-			if (kept !== undefined && kept.folder !== location?.folder) {
+			const targetLoc = location ?? Object.values(harness.locations.value)[0];
+			const deviceLaunch = targetLoc ? resolveDeviceLaunch(launch, targetLoc.machine) : undefined;
+			const widgetMcp = desk.widgetMcp();
+			const wantWidgetsMcp =
+				conversation !== undefined &&
+				deviceLaunch?.isLocal === true &&
+				widgetMcp !== undefined &&
+				isWidgetsAllowedForConversation(desk.settings(), String(conversation));
+
+			if (kept !== undefined && (kept.folder !== location?.folder || kept.widgetsMcpEnabled !== wantWidgetsMcp)) {
 				if (kept.idle) clearTimeout(kept.idle);
 				await kept.chat.stop();
 				kept.chat.close();
 				evictStepsForPrefix(steps, `${key}:`);
+				if (conversation !== undefined) {
+					chats.delete(key);
+					revokeIfNoChatsLeft(chats, key, widgetMcp);
+				}
 				kept = undefined;
 			}
 
 			if (kept === undefined) {
-				const targetLoc = location ?? Object.values(harness.locations.value)[0];
-				if (!targetLoc) {
+				if (!targetLoc || !deviceLaunch) {
 					throw new Error("Antigravity needs a working folder to run.");
 				}
 				// P1-4: Plain background requests run in an isolated empty temp directory, never the user's real project folder.
@@ -236,7 +347,6 @@ function createNativeProvider(
 					runFolder = plainTempDir;
 				}
 
-				const deviceLaunch = resolveDeviceLaunch(launch, targetLoc.machine);
 				const openPipe = async (): Promise<BridgePipe> => {
 					const env = await harness.env(targetLoc, BACKGROUND_CONTEXT);
 					const starter = desk.starter();
@@ -251,14 +361,23 @@ function createNativeProvider(
 						? prior.responseId?.slice(prefix.length)
 						: undefined;
 
+				const mcpServers =
+					wantWidgetsMcp && conversation !== undefined && widgetMcp !== undefined
+						? [await widgetMcp.ensureDescriptor(String(conversation))]
+						: [];
+				if (!wantWidgetsMcp && conversation !== undefined) {
+					widgetMcp?.revokeConversation(String(conversation));
+				}
+
 				const chat = new BridgeChat({
 					open: openPipe,
 					folder: runFolder,
 					authMethod: deviceLaunch.authMethod,
 					resume: resumeId,
+					mcpServers,
 				});
 				if (resumeId && prior) chat.heard = prior.timestamp;
-				kept = { chat, folder: runFolder, idle: undefined };
+				kept = { chat, folder: runFolder, widgetsMcpEnabled: wantWidgetsMcp, idle: undefined };
 				if (conversation !== undefined) chats.set(key, kept);
 			}
 
@@ -277,6 +396,7 @@ function createNativeProvider(
 						if (chats.get(key) === entry) {
 							chats.delete(key);
 							evictStepsForPrefix(steps, `${key}:`);
+							revokeIfNoChatsLeft(chats, key, desk.widgetMcp());
 						}
 					}, IDLE_EVICT_MS);
 					entry.idle.unref?.();
@@ -331,6 +451,7 @@ function resolveDeviceLaunch(
 	readonly argv: readonly string[];
 	readonly env: Record<string, string>;
 	readonly authMethod: LaunchPayload["authMethod"];
+	readonly isLocal: boolean;
 } {
 	const rawMap = parseJsonSafe(launch.devices);
 	if (typeof rawMap === "object" && rawMap !== null && !Array.isArray(rawMap)) {
@@ -341,6 +462,7 @@ function resolveDeviceLaunch(
 				argv: matched.argv,
 				env: { ...matched.env },
 				authMethod: matched.authMethod ?? launch.authMethod,
+				isLocal: matched.isLocal === true,
 			};
 		}
 		// Never leak server-local binary paths, HOME, PATH, or profileDir to an unconfigured remote device.
@@ -349,6 +471,7 @@ function resolveDeviceLaunch(
 				argv: ["agy", "acp"],
 				env: {},
 				authMethod: launch.authMethod,
+				isLocal: false,
 			};
 		}
 		if (map.local && Array.isArray(map.local.argv) && typeof map.local.env === "object" && map.local.env !== null) {
@@ -356,6 +479,7 @@ function resolveDeviceLaunch(
 				argv: map.local.argv,
 				env: { ...map.local.env },
 				authMethod: map.local.authMethod ?? launch.authMethod,
+				isLocal: map.local.isLocal !== false,
 			};
 		}
 	}
@@ -363,6 +487,7 @@ function resolveDeviceLaunch(
 		argv: launch.argv,
 		env: (parseJsonSafe(launch.env) as Record<string, string> | null) ?? {},
 		authMethod: launch.authMethod,
+		isLocal: true,
 	};
 }
 
@@ -507,7 +632,29 @@ function evictStepsForPrefix(steps: Map<string, BridgeStep>, prefix: string): vo
 	}
 }
 
-function evictChatsForProvider(chats: Map<string, KeptChat>, steps: Map<string, BridgeStep>, providerId: string): void {
+function revokeIfNoChatsLeft(
+	chats: Map<string, KeptChat>,
+	chatKey: string,
+	widgetMcp: WidgetMcpBridge | undefined,
+): void {
+	if (!widgetMcp) return;
+	const sep = chatKey.lastIndexOf("/");
+	if (sep <= 0) return;
+	const convId = chatKey.slice(0, sep);
+	if (convId === "plain") return;
+	const prefix = `${convId}/`;
+	for (const key of chats.keys()) {
+		if (key.startsWith(prefix)) return;
+	}
+	widgetMcp.revokeConversation(convId);
+}
+
+function evictChatsForProvider(
+	chats: Map<string, KeptChat>,
+	steps: Map<string, BridgeStep>,
+	providerId: string,
+	widgetMcp: WidgetMcpBridge | undefined,
+): void {
 	const suffix = `/${providerId}`;
 	for (const [key, kept] of chats) {
 		if (!key.endsWith(suffix)) continue;
@@ -515,6 +662,7 @@ function evictChatsForProvider(chats: Map<string, KeptChat>, steps: Map<string, 
 		kept.chat.close();
 		chats.delete(key);
 		evictStepsForPrefix(steps, `${key}:`);
+		revokeIfNoChatsLeft(chats, key, widgetMcp);
 	}
 }
 
@@ -522,6 +670,7 @@ function evictChatsForConversation(
 	chats: Map<string, KeptChat>,
 	steps: Map<string, BridgeStep>,
 	conversation: ConversationKey,
+	widgetMcp: WidgetMcpBridge | undefined,
 ): void {
 	const prefix = `${conversation}/`;
 	for (const [key, kept] of chats) {
@@ -531,6 +680,7 @@ function evictChatsForConversation(
 		chats.delete(key);
 		evictStepsForPrefix(steps, `${key}:`);
 	}
+	widgetMcp?.revokeConversation(String(conversation));
 }
 
 function parseJsonSafe(raw: string | undefined): unknown {
