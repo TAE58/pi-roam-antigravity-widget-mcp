@@ -2,7 +2,7 @@
 
 Use the official Google Antigravity CLI (`agy acp`) directly inside Pi Roam's standard Model Picker, Home, Projects, and Sessions.
 
-> **Private fork notice:** This repository is a private fork of [jellli/antigravity.acp](https://github.com/jellli/antigravity.acp) (MIT License) that adds an authenticated loopback HTTP MCP server (`pi-roam-widgets`) exposing strictly read-only live Pi Roam widget tools (`roam_list_widgets`, `roam_read_widget`, `roam_read_widget_state`). Access is gated by both Pi Roam conversation tool allowlists (`SessionSettings`) and live server-side widget ACLs (`source`/`read` ticks via `getThingWith`).
+> **Private fork notice:** This repository is a private fork of [jellli/antigravity.acp](https://github.com/jellli/antigravity.acp) (MIT License) that adds an authenticated loopback HTTP MCP server (`pi-roam-widgets`) exposing Pi Roam's live widget toolset (`roam_list_widgets`, `roam_read_widget`, `roam_read_widget_state`, `roam_widget_errors`, `roam_widget_frames`, `roam_make_widget`, `roam_write_widget`, `roam_edit_widget`, `roam_change_widget_state`, `roam_open_widget`). Access is gated by both Pi Roam conversation tool allowlists (`SessionSettings`) and live server-side widget ACLs (`source`/`read`/`write` ticks via `getThingWith`, `makeAsAgents`, and `Shows`).
 
 This plugin spawns your local, unmodified `agy acp` binary over standard JSON-RPC 2.0 stdio and bridges its persistent sessions into Pi Roam's native chat interface. Antigravity runs its own native agent loop (file edits, search, shell execution, and context caching), while Pi Roam renders step cards, diffs, and approval prompts natively.
 

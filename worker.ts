@@ -19,12 +19,14 @@ import {
 	type Reference,
 	type RequestId,
 	str,
+	type ThingId,
 	untilAborted,
+	type WorkspaceId,
 	withAbortSignal,
 	withTicks,
 } from "@earendil-works/pi-roam/v1";
 import type { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
-import { type WidgetId, WidgetKind } from "@earendil-works/pi-roam/v1/html-widgets";
+import { type WidgetEdit, type WidgetId, WidgetKind } from "@earendil-works/pi-roam/v1/html-widgets";
 import {
 	GenerationTask,
 	hook,
@@ -40,9 +42,11 @@ import {
 	defineTool,
 	getThingWith,
 	HeldThings,
+	makeAsAgents,
 	type OpenHarness,
 	SessionHarness,
 	SessionSettings,
+	Shows,
 	thingHarness,
 } from "@earendil-works/pi-roam/v1/worker/harness";
 import { ModelProviderCode } from "@earendil-works/pi-roam/v1/worker/providers";
@@ -64,7 +68,7 @@ const CONV_MARKER = "\u0001antigravity.acp.conv:";
 const IDLE_EVICT_MS = 10 * 60_000;
 const STEP_OUTPUT_MAX = 40_000;
 const WIDGET_KIND_AGENT_NAME = agentKind(WidgetKind.name);
-const WIDGET_READ_TIMEOUT_MS = 15_000;
+const WIDGET_OP_TIMEOUT_MS = 30_000;
 
 export function isWidgetsAllowedForConversation(
 	settings: SessionSettings | null | undefined,
@@ -120,20 +124,26 @@ function serveNativeAcpProvider(host: FacetHost<PiRoamPrincipal>, self: FacetSel
 
 		part.contribute(WorkerBusy, busy);
 		part.onLive(async (ctx) => {
+			const ensureAllowed = (conversationId: string) => {
+				if (!isWidgetsAllowedForConversation(settings.value, conversationId)) {
+					throw new Error("Widget tools are not permitted in this conversation.");
+				}
+			};
+			const widgetCallCtx = () => withAbortSignal(AbortSignal.timeout(WIDGET_OP_TIMEOUT_MS), BACKGROUND_CONTEXT);
+
 			const widgetMcp = new WidgetMcpBridge(
 				{
 					isAllowed: (conversationId) => isWidgetsAllowedForConversation(settings.value, conversationId),
 					listWidgets: async (conversationId) => {
-						if (!isWidgetsAllowedForConversation(settings.value, conversationId)) {
-							throw new Error("Widget read tools are not permitted in this conversation.");
-						}
+						ensureAllowed(conversationId);
 						const entries = held.value?.things.get(WidgetKind.name) ?? [];
 						const out: WidgetSummary[] = [];
 						for (const entry of entries) {
 							const ref = entry.ref as Reference<typeof WidgetKind.contract>;
 							const readRef = withTicks(ref, "read");
 							const sourceRef = withTicks(ref, "source");
-							if (readRef === undefined && sourceRef === undefined) continue;
+							const writeRef = withTicks(ref, "write");
+							if (readRef === undefined && sourceRef === undefined && writeRef === undefined) continue;
 							out.push({
 								id: entry.thing,
 								name: ref.name.value,
@@ -141,19 +151,17 @@ function serveNativeAcpProvider(host: FacetHost<PiRoamPrincipal>, self: FacetSel
 								writtenAt: readRef?.newest.value.writtenAt ?? null,
 								canReadSource: sourceRef !== undefined,
 								canReadState: readRef !== undefined,
+								canWrite: writeRef !== undefined,
 							});
 						}
 						return out;
 					},
 					readWidget: async (conversationId, widgetId, version) => {
-						if (!isWidgetsAllowedForConversation(settings.value, conversationId)) {
-							throw new Error("Widget read tools are not permitted in this conversation.");
-						}
-						const callCtx = withAbortSignal(AbortSignal.timeout(WIDGET_READ_TIMEOUT_MS), BACKGROUND_CONTEXT);
+						ensureAllowed(conversationId);
 						const res = await runtime.value.host.root(async (rootCtx) => {
 							const ref = await getThingWith(WidgetKind, widgetId as WidgetId, "source", rootCtx);
 							return ref.readVersion(version === undefined ? {} : { version }, rootCtx);
-						}, callCtx);
+						}, widgetCallCtx());
 						return {
 							widget: widgetId,
 							version: res.version,
@@ -162,19 +170,87 @@ function serveNativeAcpProvider(host: FacetHost<PiRoamPrincipal>, self: FacetSel
 						};
 					},
 					readWidgetState: async (conversationId, widgetId) => {
-						if (!isWidgetsAllowedForConversation(settings.value, conversationId)) {
-							throw new Error("Widget read tools are not permitted in this conversation.");
-						}
-						const callCtx = withAbortSignal(AbortSignal.timeout(WIDGET_READ_TIMEOUT_MS), BACKGROUND_CONTEXT);
+						ensureAllowed(conversationId);
 						const state = await runtime.value.host.root(async (rootCtx) => {
 							const ref = await getThingWith(WidgetKind, widgetId as WidgetId, "read", rootCtx);
 							return ref.widgetState.value;
-						}, callCtx);
+						}, widgetCallCtx());
 						return {
 							widget: widgetId,
 							revision: state.revision,
 							value: state.value as Record<string, unknown>,
 						};
+					},
+					readWidgetErrors: async (conversationId, widgetId) => {
+						ensureAllowed(conversationId);
+						const reported = await runtime.value.host.root(async (rootCtx) => {
+							const ref = await getThingWith(WidgetKind, widgetId as WidgetId, "read", rootCtx);
+							return ref.errors.value;
+						}, widgetCallCtx());
+						return {
+							widget: widgetId,
+							version: reported.version,
+							errors: reported.errors,
+						};
+					},
+					readWidgetFrames: async (conversationId, widgetId) => {
+						ensureAllowed(conversationId);
+						const frames = await runtime.value.host.root(async (rootCtx) => {
+							const ref = await getThingWith(WidgetKind, widgetId as WidgetId, "write", rootCtx);
+							return ref.frames.value;
+						}, widgetCallCtx());
+						return { widget: widgetId, frames };
+					},
+					makeWidget: async (conversationId, input) => {
+						ensureAllowed(conversationId);
+						const here = held.value?.here;
+						if (!here) throw new Error("Session workspace is not ready yet.");
+						const widget = await runtime.value.host.root(async (rootCtx) => {
+							const made = await makeAsAgents(
+								here,
+								input.workspace as WorkspaceId | undefined,
+								WidgetKind,
+								{ name: input.name, input: { html: input.html } },
+								rootCtx,
+							);
+							if (input.open === true) {
+								await (await rootCtx.get(Shows, {})).show({ thing: made as ThingId }, rootCtx);
+							}
+							return made;
+						}, widgetCallCtx());
+						return { widget, version: 1, opened: input.open === true };
+					},
+					writeWidget: async (conversationId, widgetId, html) => {
+						ensureAllowed(conversationId);
+						const version = await runtime.value.host.root(async (rootCtx) => {
+							const ref = await getThingWith(WidgetKind, widgetId as WidgetId, "write", rootCtx);
+							return ref.writeVersion({ html }, rootCtx);
+						}, widgetCallCtx());
+						return { widget: widgetId, version };
+					},
+					editWidget: async (conversationId, widgetId, edits) => {
+						ensureAllowed(conversationId);
+						const version = await runtime.value.host.root(async (rootCtx) => {
+							const ref = await getThingWith(WidgetKind, widgetId as WidgetId, "write", rootCtx);
+							return ref.edit({ edits: edits as WidgetEdit[] }, rootCtx);
+						}, widgetCallCtx());
+						return { widget: widgetId, version };
+					},
+					changeWidgetState: async (conversationId, widgetId, ops) => {
+						ensureAllowed(conversationId);
+						const { revision } = await runtime.value.host.root(async (rootCtx) => {
+							const ref = await getThingWith(WidgetKind, widgetId as WidgetId, "read", rootCtx);
+							return ref.changeState({ ops: [...ops] }, rootCtx);
+						}, widgetCallCtx());
+						return { widget: widgetId, revision };
+					},
+					openWidget: async (conversationId, widgetId) => {
+						ensureAllowed(conversationId);
+						await runtime.value.host.root(async (rootCtx) => {
+							await getThingWith(WidgetKind, widgetId as WidgetId, "read", rootCtx);
+							await (await rootCtx.get(Shows, {})).show({ thing: widgetId as ThingId }, rootCtx);
+						}, widgetCallCtx());
+						return { widget: widgetId, opened: true as const };
 					},
 				},
 				{ serverVersion: PLUGIN_VERSION },
