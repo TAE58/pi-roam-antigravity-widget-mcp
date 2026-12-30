@@ -2,7 +2,7 @@
 
 Use the official Google Antigravity CLI (`agy acp`) directly inside Pi Roam's standard Model Picker, Home, Projects, and Sessions.
 
-> **Private fork notice:** This repository is a private fork of [jellli/antigravity.acp](https://github.com/jellli/antigravity.acp) (MIT License) that adds an authenticated loopback HTTP MCP server (`pi-roam-widgets`) exposing Pi Roam's live widget toolset (`roam_list_widgets`, `roam_read_widget`, `roam_read_widget_state`, `roam_widget_errors`, `roam_widget_frames`, `roam_make_widget`, `roam_write_widget`, `roam_edit_widget`, `roam_change_widget_state`, `roam_open_widget`). Access is gated by both Pi Roam conversation tool allowlists (`SessionSettings`) and live server-side widget ACLs (`source`/`read`/`write` ticks via `getThingWith`, `makeAsAgents`, and `Shows`).
+> **Fork notice:** This repository is a fork of [jellli/antigravity.acp](https://github.com/jellli/antigravity.acp) (MIT License) that adds an authenticated loopback HTTP MCP server (`pi-roam-widgets`) exposing Pi Roam's live widget toolset to local `agy acp` sessions while preserving `antigravity.acp`'s native agent loop, image input, and in-app Google sign-in.
 
 This plugin spawns your local, unmodified `agy acp` binary over standard JSON-RPC 2.0 stdio and bridges its persistent sessions into Pi Roam's native chat interface. Antigravity runs its own native agent loop (file edits, search, shell execution, and context caching), while Pi Roam renders step cards, diffs, and approval prompts natively.
 
@@ -18,6 +18,27 @@ This plugin spawns your local, unmodified `agy acp` binary over standard JSON-RP
 - **Safe Permission Defaults**: Defaults to ask-before-acting (`default`), surfacing tool approval prompts in chat and Inbox. You can switch to `Allow all (YOLO)` from the composer footer when needed; interactive questions (`interaction_*`) are never auto-answered even in YOLO mode.
 - **Single-Owner Guardrails**: Enforces `OwnerAccess` and fail-closed `ShareList` checks so only this Pi's owner (and single-owner sessions) can authorize or control Antigravity. Sensitive config fields (`loginUrl`, `proxyUrl`, local paths) are redacted for non-owners.
 
+## Pi Roam Widget MCP Bridge
+
+When running on the local machine, each allowed conversation gets an authenticated loopback HTTP MCP server (`pi-roam-widgets`) with 10 live Pi Roam widget tools:
+
+| Tool | Access | Purpose |
+| :--- | :--- | :--- |
+| `roam_list_widgets` | Read | List live widgets accessible to the current session |
+| `roam_read_widget` | Read | Read a widget's HTML source (newest or specified `version`) |
+| `roam_read_widget_state` | Read | Read a widget's shared live JSON state (`pi.state`) |
+| `roam_widget_errors` | Read | Read console, uncaught, and CSP errors reported by the newest version |
+| `roam_widget_frames` | Read (`write` tick) | List open browser frames viewing a widget |
+| `roam_make_widget` | Write | Create a new widget (pass `open: true` to show beside the chat) |
+| `roam_write_widget` | Write | Replace a widget's HTML source with a new version |
+| `roam_edit_widget` | Write | Apply ordered single-occurrence exact replacements to the newest version |
+| `roam_change_widget_state` | Write (`read` tick) | Atomically apply Chord Delta ops to `pi.state` |
+| `roam_open_widget` | Open (`read` tick) | Show a reachable widget beside the conversation |
+
+- **Loopback + per-conversation Bearer auth:** Binds to `127.0.0.1` with an ephemeral port and a 256-bit random Bearer token per conversation (local device only; revoked on eviction or shutdown).
+- **Fail-closed allowlists:** Re-checks Pi Roam's conversation tool allowlist (`SessionSettings`) on every `tools/list` and `tools/call`.
+- **Real server-side ACLs:** Every operation goes through Pi Roam's `source`/`read`/`write` ticks (`getThingWith`), `makeAsAgents`, and `Shows`, so widgets from other sessions remain unreachable.
+
 ## Requirements
 
 - [Pi Roam](https://pi.dev) `>= 1.10.0` (tested on `1.11.0`)
@@ -28,7 +49,7 @@ This plugin spawns your local, unmodified `agy acp` binary over standard JSON-RP
 
 1. Install and enable the plugin in Pi Roam:
    ```bash
-   pi-roam plugin install https://github.com/jellli/antigravity.acp
+   pi-roam plugin install https://github.com/TAE58/pi-roam-antigravity-widget-mcp
    pi-roam restart
    ```
 2. Open **Settings → Antigravity** in Pi Roam:
@@ -46,7 +67,7 @@ This plugin spawns your local, unmodified `agy acp` binary over standard JSON-RP
 | `worker.ts` | `ModelProviderCode`, warm `BridgeChat` lifecycle, `antigravity_acp_step` display tool, and isolated temp dirs for background calls |
 | `web.tsx` & `config-settings.tsx` | Unified Settings UI, composer footer mode/settings control, step cards, and permission forms |
 | `acp/` | O(n) line-delimited JSON-RPC 2.0 transport (`jsonrpc.ts`), ACP parsers & secret redaction (`protocol.ts`), subprocess client (`client.ts`), and isolated login/env management (`auth.ts`) |
-| `provider/` | Persistent ACP chat client (`bridge-chat.ts`), Pi Roam `AssistantMessageEventStream` bridge (`stream-response.ts`), and native UI widgets (`native-ui.tsx`) |
+| `provider/` | Persistent ACP chat client (`bridge-chat.ts`), loopback HTTP widget MCP server (`widget-mcp.ts`), Pi Roam `AssistantMessageEventStream` bridge (`stream-response.ts`), and native UI widgets (`native-ui.tsx`) |
 
 ## Security & Google Antigravity Terms
 
