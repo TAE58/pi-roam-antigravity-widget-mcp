@@ -36,6 +36,7 @@ import {
 	untilAborted,
 } from "@earendil-works/pi-roam/v1";
 import { type MachineId, Machines } from "@earendil-works/pi-roam/v1/environments";
+import { THINKING_LEVELS } from "@earendil-works/pi-roam/v1/harness";
 import type { ModelId, ModelInfo, ModelsRefreshedAt } from "@earendil-works/pi-roam/v1/providers";
 import { OwnerAccess, ServerRuntime, serveRequestTypes, Things, thingServer } from "@earendil-works/pi-roam/v1/server";
 import {
@@ -197,7 +198,6 @@ const INITIAL_RUNTIME_STATUS: RuntimeStatusState = {
 	checkedAt: epochOf(0),
 };
 
-const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 const DEFAULT_CONTEXT_WINDOW = 1_000_000;
 const MIN_CONTEXT_WINDOW = 4_096;
 const MAX_CONTEXT_WINDOW = 10_000_000;
@@ -1132,10 +1132,13 @@ function serveRuntime(host: FacetHost<PiRoamPrincipal>): void {
 
 function modelInfosOf(cfg: ConfigSnapshot, sizes: Readonly<Record<string, number>>): ModelInfo[] {
 	const reasoning = cfg.thinkingOptions.length > 0;
+	const levelMap = buildThinkingLevelMap(cfg.thinkingOptions);
+	const thinkingLevels = reasoning ? THINKING_LEVELS.filter((level) => levelMap[level] != null) : ["off" as const];
 	return cfg.models.map((m) => ({
 		model: m.value as ModelId,
 		name: m.name,
 		reasoning,
+		thinkingLevels,
 		contextWindow: sizes[m.value] ?? DEFAULT_CONTEXT_WINDOW,
 		cost: FREE_COST,
 	}));
@@ -1375,7 +1378,7 @@ export default defineFacet((host, facet) => {
 				const sizes = runtime.modelSizes.value;
 				const info = modelInfosOf(cfg, sizes).find((one) => one.model === model);
 				if (!info) return undefined;
-				const { model: id, ...rest } = info;
+				const { model: id, thinkingLevels: _thinkingLevels, ...rest } = info;
 				return {
 					...rest,
 					id,

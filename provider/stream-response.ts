@@ -232,13 +232,16 @@ function buildPromptBlocks(fresh: readonly Message[], all: readonly Message[], o
 	return [{ type: "text", text: `<conversation_so_far>\n${trimmed}\n</conversation_so_far>` }, ...blocks];
 }
 
-function extractText(msg: Message): string {
+export function extractText(msg: Message): string {
 	if (msg.role === "system") return "";
 	const raw =
 		typeof msg.content === "string"
 			? msg.content
 			: msg.content.flatMap((p) => (p.type === "text" ? [p.text] : [])).join("\n");
-	return raw.replace(/^<sender\b[^>]*?(?:\/>|>[\s\S]*?<\/sender>)\s*/, "");
+	return raw.replace(
+		/^<sender(?:\s+[\w:-]+="[^"]*")*?\s+kind="person"(?:\s+[\w:-]+="[^"]*")*\s*(?:\/>|>[\s\S]*?<\/sender>)\s*/,
+		"",
+	);
 }
 
 function blocksFromMessage(msg: Message): PromptBlock[] {

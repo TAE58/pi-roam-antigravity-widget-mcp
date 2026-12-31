@@ -639,7 +639,13 @@ export class WidgetMcpBridge {
 		}
 
 		const fail = (message: string, widgetId?: string) => {
-			this.#audit({ conversationId, tool: toolName || "unknown", ...(widgetId ? { widgetId } : {}), ok: false, error: message });
+			this.#audit({
+				conversationId,
+				tool: toolName || "unknown",
+				...(widgetId ? { widgetId } : {}),
+				ok: false,
+				error: message,
+			});
 			return toolError(message);
 		};
 
@@ -657,14 +663,16 @@ export class WidgetMcpBridge {
 		if (toolName === "roam_list_widgets") {
 			const expected = " Expected arguments: {}.";
 			const extra = Object.keys(rawArgs);
-			if (extra.length > 0) return fail(`Unexpected arguments for roam_list_widgets: ${extra.join(", ")}.${expected}`);
+			if (extra.length > 0)
+				return fail(`Unexpected arguments for roam_list_widgets: ${extra.join(", ")}.${expected}`);
 			return run(undefined, async () => ({ widgets: await this.#host.listWidgets(conversationId) }));
 		}
 
 		if (toolName === "roam_read_widget") {
 			const expected = ' Expected arguments: {"widget": string, "version"?: positive integer}.';
 			const extra = Object.keys(rawArgs).filter((k) => k !== "widget" && k !== "version");
-			if (extra.length > 0) return fail(`Unexpected arguments for roam_read_widget: ${extra.join(", ")}.${expected}`);
+			if (extra.length > 0)
+				return fail(`Unexpected arguments for roam_read_widget: ${extra.join(", ")}.${expected}`);
 			const widgetId = readNonEmptyString(rawArgs.widget);
 			if (widgetId === undefined) return fail(`Argument 'widget' must be a non-empty string.${expected}`);
 			let version: number | undefined;
@@ -680,7 +688,8 @@ export class WidgetMcpBridge {
 		if (toolName === "roam_read_widget_state") {
 			const expected = ' Expected arguments: {"widget": string}.';
 			const extra = Object.keys(rawArgs).filter((k) => k !== "widget");
-			if (extra.length > 0) return fail(`Unexpected arguments for roam_read_widget_state: ${extra.join(", ")}.${expected}`);
+			if (extra.length > 0)
+				return fail(`Unexpected arguments for roam_read_widget_state: ${extra.join(", ")}.${expected}`);
 			const widgetId = readNonEmptyString(rawArgs.widget);
 			if (widgetId === undefined) return fail(`Argument 'widget' must be a non-empty string.${expected}`);
 			return run(widgetId, () => this.#host.readWidgetState(conversationId, widgetId));
@@ -689,7 +698,8 @@ export class WidgetMcpBridge {
 		if (toolName === "roam_widget_errors") {
 			const expected = ' Expected arguments: {"widget": string}.';
 			const extra = Object.keys(rawArgs).filter((k) => k !== "widget");
-			if (extra.length > 0) return fail(`Unexpected arguments for roam_widget_errors: ${extra.join(", ")}.${expected}`);
+			if (extra.length > 0)
+				return fail(`Unexpected arguments for roam_widget_errors: ${extra.join(", ")}.${expected}`);
 			const widgetId = readNonEmptyString(rawArgs.widget);
 			if (widgetId === undefined) return fail(`Argument 'widget' must be a non-empty string.${expected}`);
 			return run(widgetId, () => this.#host.readWidgetErrors(conversationId, widgetId));
@@ -698,16 +708,21 @@ export class WidgetMcpBridge {
 		if (toolName === "roam_widget_frames") {
 			const expected = ' Expected arguments: {"widget": string}.';
 			const extra = Object.keys(rawArgs).filter((k) => k !== "widget");
-			if (extra.length > 0) return fail(`Unexpected arguments for roam_widget_frames: ${extra.join(", ")}.${expected}`);
+			if (extra.length > 0)
+				return fail(`Unexpected arguments for roam_widget_frames: ${extra.join(", ")}.${expected}`);
 			const widgetId = readNonEmptyString(rawArgs.widget);
 			if (widgetId === undefined) return fail(`Argument 'widget' must be a non-empty string.${expected}`);
 			return run(widgetId, () => this.#host.readWidgetFrames(conversationId, widgetId));
 		}
 
 		if (toolName === "roam_make_widget") {
-			const expected = ' Expected arguments: {"name": string (1..200), "html": string, "workspace"?: string, "open"?: boolean}.';
-			const extra = Object.keys(rawArgs).filter((k) => k !== "name" && k !== "html" && k !== "workspace" && k !== "open");
-			if (extra.length > 0) return fail(`Unexpected arguments for roam_make_widget: ${extra.join(", ")}.${expected}`);
+			const expected =
+				' Expected arguments: {"name": string (1..200), "html": string, "workspace"?: string, "open"?: boolean}.';
+			const extra = Object.keys(rawArgs).filter(
+				(k) => k !== "name" && k !== "html" && k !== "workspace" && k !== "open",
+			);
+			if (extra.length > 0)
+				return fail(`Unexpected arguments for roam_make_widget: ${extra.join(", ")}.${expected}`);
 			const name = readNonEmptyString(rawArgs.name);
 			if (name === undefined || name.length > WIDGET_NAME_MAX) {
 				return fail(`Argument 'name' must be a non-empty string up to ${WIDGET_NAME_MAX} characters.${expected}`);
@@ -740,7 +755,8 @@ export class WidgetMcpBridge {
 		if (toolName === "roam_write_widget") {
 			const expected = ' Expected arguments: {"widget": string, "html": string}.';
 			const extra = Object.keys(rawArgs).filter((k) => k !== "widget" && k !== "html");
-			if (extra.length > 0) return fail(`Unexpected arguments for roam_write_widget: ${extra.join(", ")}.${expected}`);
+			if (extra.length > 0)
+				return fail(`Unexpected arguments for roam_write_widget: ${extra.join(", ")}.${expected}`);
 			const widgetId = readNonEmptyString(rawArgs.widget);
 			if (widgetId === undefined) return fail(`Argument 'widget' must be a non-empty string.${expected}`);
 			if (typeof rawArgs.html !== "string" || rawArgs.html.length === 0) {
@@ -755,11 +771,15 @@ export class WidgetMcpBridge {
 		if (toolName === "roam_edit_widget") {
 			const expected = ' Expected arguments: {"widget": string, "edits": [{"old": string, "new": string}, ...]}.';
 			const extra = Object.keys(rawArgs).filter((k) => k !== "widget" && k !== "edits");
-			if (extra.length > 0) return fail(`Unexpected arguments for roam_edit_widget: ${extra.join(", ")}.${expected}`);
+			if (extra.length > 0)
+				return fail(`Unexpected arguments for roam_edit_widget: ${extra.join(", ")}.${expected}`);
 			const widgetId = readNonEmptyString(rawArgs.widget);
 			if (widgetId === undefined) return fail(`Argument 'widget' must be a non-empty string.${expected}`);
 			if (!Array.isArray(rawArgs.edits) || rawArgs.edits.length === 0 || rawArgs.edits.length > WIDGET_EDITS_MAX) {
-				return fail(`Argument 'edits' must be a non-empty array of 1..${WIDGET_EDITS_MAX} items.${expected}`, widgetId);
+				return fail(
+					`Argument 'edits' must be a non-empty array of 1..${WIDGET_EDITS_MAX} items.${expected}`,
+					widgetId,
+				);
 			}
 			const edits: WidgetEditOp[] = [];
 			for (let i = 0; i < rawArgs.edits.length; i++) {
@@ -791,7 +811,10 @@ export class WidgetMcpBridge {
 			const widgetId = readNonEmptyString(rawArgs.widget);
 			if (widgetId === undefined) return fail(`Argument 'widget' must be a non-empty string.${expected}`);
 			if (!Array.isArray(rawArgs.ops) || rawArgs.ops.length === 0 || rawArgs.ops.length > STATE_OPS_MAX) {
-				return fail(`Argument 'ops' must be a non-empty array of 1..${STATE_OPS_MAX} Chord Delta ops.${expected}`, widgetId);
+				return fail(
+					`Argument 'ops' must be a non-empty array of 1..${STATE_OPS_MAX} Chord Delta ops.${expected}`,
+					widgetId,
+				);
 			}
 			const ops = rawArgs.ops;
 			return run(widgetId, () => this.#host.changeWidgetState(conversationId, widgetId, ops));
@@ -800,7 +823,8 @@ export class WidgetMcpBridge {
 		if (toolName === "roam_open_widget") {
 			const expected = ' Expected arguments: {"widget": string}.';
 			const extra = Object.keys(rawArgs).filter((k) => k !== "widget");
-			if (extra.length > 0) return fail(`Unexpected arguments for roam_open_widget: ${extra.join(", ")}.${expected}`);
+			if (extra.length > 0)
+				return fail(`Unexpected arguments for roam_open_widget: ${extra.join(", ")}.${expected}`);
 			const widgetId = readNonEmptyString(rawArgs.widget);
 			if (widgetId === undefined) return fail(`Argument 'widget' must be a non-empty string.${expected}`);
 			return run(widgetId, () => this.#host.openWidget(conversationId, widgetId));

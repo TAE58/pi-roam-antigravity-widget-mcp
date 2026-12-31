@@ -4,9 +4,9 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
 import {
-	WidgetMcpBridge,
 	type WidgetHost,
 	type WidgetMcpAuditEntry,
+	WidgetMcpBridge,
 	type WidgetSummary,
 } from "../provider/widget-mcp.ts";
 
@@ -311,7 +311,9 @@ describe("WidgetMcpBridge", () => {
 		assert.equal(afterEdit.html, "<p>updated</p>");
 
 		// Write widget whole
-		const written = parseToolPayload(await callTool(5, "roam_write_widget", { widget: "w-1", html: "<div>v3</div>" }));
+		const written = parseToolPayload(
+			await callTool(5, "roam_write_widget", { widget: "w-1", html: "<div>v3</div>" }),
+		);
 		assert.deepEqual(written, { widget: "w-1", version: 3 });
 
 		// Change state + read state
@@ -446,18 +448,22 @@ describe("WidgetMcpBridge", () => {
 
 	it("rejects invalid arguments and unknown extra keys with schema hints without invoking host", async () => {
 		let hostCalls = 0;
+		const unexpectedCall = async () => {
+			hostCalls++;
+			throw new Error("Invalid arguments reached the widget host.");
+		};
 		const bridge = makeBridge({
 			isAllowed: () => true,
-			listWidgets: async () => (hostCalls++, []),
-			readWidget: async () => (hostCalls++, { widget: "", version: 1, writtenAt: 1, html: "" }),
-			readWidgetState: async () => (hostCalls++, { widget: "", revision: 0, value: {} }),
-			readWidgetErrors: async () => (hostCalls++, { widget: "", version: 1, errors: [] }),
-			readWidgetFrames: async () => (hostCalls++, { widget: "", frames: [] }),
-			makeWidget: async () => (hostCalls++, { widget: "", version: 1, opened: false }),
-			writeWidget: async () => (hostCalls++, { widget: "", version: 1 }),
-			editWidget: async () => (hostCalls++, { widget: "", version: 1 }),
-			changeWidgetState: async () => (hostCalls++, { widget: "", revision: 1 }),
-			openWidget: async () => (hostCalls++, { widget: "", opened: true }),
+			listWidgets: unexpectedCall,
+			readWidget: unexpectedCall,
+			readWidgetState: unexpectedCall,
+			readWidgetErrors: unexpectedCall,
+			readWidgetFrames: unexpectedCall,
+			makeWidget: unexpectedCall,
+			writeWidget: unexpectedCall,
+			editWidget: unexpectedCall,
+			changeWidgetState: unexpectedCall,
+			openWidget: unexpectedCall,
 		});
 
 		const desc = await bridge.ensureDescriptor("conv-1");

@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import type { Api, Message, Model } from "@earendil-works/pi-roam/v1/worker";
 import { ANTIGRAVITY_ACP_API, ANTIGRAVITY_PROVIDER_TYPE, STEP_TOOL_NAME } from "../contract.ts";
 import { BridgeChat, type BridgePipe, type BridgeStep } from "../provider/bridge-chat.ts";
-import { streamAcpResponse } from "../provider/stream-response.ts";
+import { extractText, streamAcpResponse } from "../provider/stream-response.ts";
 
 const FAKE_AGY = fileURLToPath(new URL("./fake-agy.mjs", import.meta.url));
 fs.chmodSync(FAKE_AGY, 0o755);
@@ -67,6 +67,24 @@ const FAKE_MODEL: Model<Api> = {
 	contextWindow: 1_000_000,
 	maxTokens: 64_000,
 };
+
+it("strips a person's leading sender tag and preserves agent and plugin attribution", () => {
+	const user = (content: string): Message => ({ role: "user", content, timestamp: 0 });
+	assert.equal(
+		extractText(user('<sender kind="person" person="p1" name="Anna"/>\nRun the checks.')),
+		"Run the checks.",
+	);
+	assert.equal(
+		extractText(user('<sender name="Anna" kind="person">metadata</sender>\nRun the checks.')),
+		"Run the checks.",
+	);
+	for (const kind of ["subagent", "conversation", "agent", "plugin"]) {
+		const content = `<sender kind="${kind}" name="Worker"/>\nFinished.`;
+		assert.equal(extractText({ ...user(content), content: [{ type: "text", text: content }] }), content);
+	}
+	const differentAttribute = '<sender kind="subagent" data-kind="person"/>\nFinished.';
+	assert.equal(extractText(user(differentAttribute)), differentAttribute);
+});
 
 describe("native Pi Roam ACP-to-Stream bridge", () => {
 	let tmpDir: string;

@@ -39,9 +39,15 @@ When running on the local machine, each allowed conversation gets an authenticat
 - **Fail-closed allowlists:** Re-checks Pi Roam's conversation tool allowlist (`SessionSettings`) on every `tools/list` and `tools/call`.
 - **Real server-side ACLs:** Every operation goes through Pi Roam's `source`/`read`/`write` ticks (`getThingWith`), `makeAsAgents`, and `Shows`, so widgets from other sessions remain unreachable.
 
+## Pi Roam Subagent MCP Bridge
+
+Local Antigravity sessions can use the authenticated loopback server `pi-roam-subagents` to orchestrate Pi Roam workers. The Subagent tools switch controls this bridge independently of widget access. Each request checks the conversation's callable tools. Top-level conversations can spawn, send to, read answers from, update, stop, and list subagents via the six `roam_subagent_*` tools. Subagents with tools can send, read answers, and list. A conversation with an empty tool allowlist receives no subagent bridge.
+
+When the Pi Roam model catalog is callable, `roam_list_models` lists provider IDs, model IDs, and supported thinking levels for choosing a worker model. Pi Roam workers on other providers enforce their `tools` allowlist and handle structured replies via `schema` and `reply` natively. Antigravity workers run `agy`'s own agent loop.
+
 ## Requirements
 
-- [Pi Roam](https://pi.dev) `>= 1.10.0` (tested on `1.11.0`)
+- [Pi Roam](https://pi.dev) `>= 1.12.0`
 - Node.js `>= 26.15.1`
 - Google Antigravity CLI (`agy` `>= 1.5.1`) installed locally
 
@@ -67,7 +73,7 @@ When running on the local machine, each allowed conversation gets an authenticat
 | `worker.ts` | `ModelProviderCode`, warm `BridgeChat` lifecycle, `antigravity_acp_step` display tool, and isolated temp dirs for background calls |
 | `web.tsx` & `config-settings.tsx` | Unified Settings UI, composer footer mode/settings control, step cards, and permission forms |
 | `acp/` | O(n) line-delimited JSON-RPC 2.0 transport (`jsonrpc.ts`), ACP parsers & secret redaction (`protocol.ts`), subprocess client (`client.ts`), and isolated login/env management (`auth.ts`) |
-| `provider/` | Persistent ACP chat client (`bridge-chat.ts`), loopback HTTP widget MCP server (`widget-mcp.ts`), Pi Roam `AssistantMessageEventStream` bridge (`stream-response.ts`), and native UI widgets (`native-ui.tsx`) |
+| `provider/` | Persistent ACP chat client, loopback widget and subagent MCP bridges, Durable callable tool proxy, Pi Roam response streaming, and native UI widgets |
 
 ## Security & Google Antigravity Terms
 
@@ -82,7 +88,7 @@ When running on the local machine, each allowed conversation gets an authenticat
 npm run format      # Biome format & lint fixes
 npm run check       # TypeScript (tsc), Biome strict check, and `pi-roam plugin check`
 npm test            # Server, bridge, and fuzz/regression unit tests
-npm run test:page   # JSDOM page integration tests for Settings UI
+npm run test:page   # Chromium page integration tests for Settings UI
 ```
 
 ## License

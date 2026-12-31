@@ -27,7 +27,9 @@ import {
 } from "@earendil-works/pi-roam/v1";
 import type { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
 import { type WidgetEdit, type WidgetId, WidgetKind } from "@earendil-works/pi-roam/v1/html-widgets";
+import { SubagentToolsKind } from "@earendil-works/pi-roam/v1/subagents";
 import {
+	defineExtension,
 	GenerationTask,
 	hook,
 	type Message,
@@ -41,7 +43,9 @@ import {
 	againWhen,
 	defineTool,
 	getThingWith,
+	HarnessPlugins,
 	HeldThings,
+	type Holding,
 	makeAsAgents,
 	type OpenHarness,
 	SessionHarness,
@@ -60,8 +64,10 @@ import {
 	StepArgs,
 } from "./contract.ts";
 import { PLUGIN_VERSION } from "./plugin.ts";
-import { BridgeChat, type BridgePipe, type BridgeStep } from "./provider/bridge-chat.ts";
+import { type AcpMcpServer, BridgeChat, type BridgePipe, type BridgeStep } from "./provider/bridge-chat.ts";
+import { getCallableToolNames, invokeCallableTool, McpToolProxyTask } from "./provider/mcp-tool-proxy.ts";
 import { streamAcpResponse } from "./provider/stream-response.ts";
+import { SubagentMcpBridge } from "./provider/subagent-mcp.ts";
 import { WidgetMcpBridge, type WidgetSummary } from "./provider/widget-mcp.ts";
 
 const CONV_MARKER = "\u0001antigravity.acp.conv:";
@@ -82,17 +88,34 @@ export function isWidgetsAllowedForConversation(
 	return true;
 }
 
+export function isSubagentsAllowedForConversation(
+	settings: SessionSettings | null | undefined,
+	held: Holding | null | undefined,
+	conversationId: string,
+): boolean {
+	if (settings?.known !== true || settings.ended) return false;
+	const conv = settings.conversations.get(conversationId as ConversationKey);
+	if (Array.isArray(conv?.tools) && conv.tools.length === 0) return false;
+	const ref = held?.things.get(SubagentToolsKind.name)?.at(-1)?.ref as
+		| Reference<typeof SubagentToolsKind.contract>
+		| undefined;
+	return ref?.state.value.kind === "live" && withTicks(ref, "use")?.enabled.value === true;
+}
+
 interface Desk {
 	harness: () => OpenHarness | undefined;
 	starter: () => MachineProcessStarter | undefined;
 	settings: () => SessionSettings | null | undefined;
+	held: () => Holding | null | undefined;
 	widgetMcp: () => WidgetMcpBridge | undefined;
+	subagentMcp: () => SubagentMcpBridge | undefined;
 }
 
 interface KeptChat {
 	readonly chat: BridgeChat;
 	readonly folder: string;
 	readonly widgetsMcpEnabled: boolean;
+	readonly subagentsMcpEnabled: boolean;
 	idle: ReturnType<typeof setTimeout> | undefined;
 }
 
@@ -105,7 +128,9 @@ function serveNativeAcpProvider(host: FacetHost<PiRoamPrincipal>, self: FacetSel
 		harness: () => undefined,
 		starter: () => undefined,
 		settings: () => undefined,
+		held: () => undefined,
 		widgetMcp: () => undefined,
+		subagentMcp: () => undefined,
 	};
 	const chats = new Map<string, KeptChat>();
 	const steps = new Map<string, BridgeStep>();
@@ -122,6 +147,9 @@ function serveNativeAcpProvider(host: FacetHost<PiRoamPrincipal>, self: FacetSel
 		const settings = part.registry(SessionSettings);
 		const busy = part.writable(0);
 
+		part.contribute(HarnessPlugins, [
+			defineExtension({ name: "antigravity.acp.mcp-tool-proxy", tasks: [McpToolProxyTask] }),
+		]);
 		part.contribute(WorkerBusy, busy);
 		part.onLive(async (ctx) => {
 			const ensureAllowed = (conversationId: string) => {
@@ -139,7 +167,7 @@ function serveNativeAcpProvider(host: FacetHost<PiRoamPrincipal>, self: FacetSel
 						const entries = held.value?.things.get(WidgetKind.name) ?? [];
 						const out: WidgetSummary[] = [];
 						for (const entry of entries) {
-							const ref = entry.ref as Reference<typeof WidgetKind.contract>;
+							const ref = entry.ref as unknown as Reference<typeof WidgetKind.contract>;
 							const readRef = withTicks(ref, "read");
 							const sourceRef = withTicks(ref, "source");
 							const writeRef = withTicks(ref, "write");
@@ -256,14 +284,43 @@ function serveNativeAcpProvider(host: FacetHost<PiRoamPrincipal>, self: FacetSel
 				{ serverVersion: PLUGIN_VERSION },
 			);
 
+			const subagentsAllowed = (conversationId: string) =>
+				isSubagentsAllowedForConversation(settings.value, held.value, conversationId);
+			const subagentMcp = new SubagentMcpBridge(
+				{
+					allowedTools: async (conversationId, signal) => {
+						const current = harness.value;
+						if (!current || current.closing || !subagentsAllowed(conversationId)) return new Set<string>();
+						const callable = await getCallableToolNames(
+							current,
+							conversationId as ConversationKey,
+							withAbortSignal(signal, BACKGROUND_CONTEXT),
+						);
+						return current === harness.value && !current.closing && subagentsAllowed(conversationId)
+							? callable
+							: new Set<string>();
+					},
+					invokeTool: async (conversationId, tool, args, signal) => {
+						const current = harness.value;
+						if (!current || current.closing || !subagentsAllowed(conversationId)) {
+							throw new Error("Subagent tools are unavailable in this conversation.");
+						}
+						return invokeCallableTool(current, conversationId as ConversationKey, tool, args, signal);
+					},
+				},
+				{ serverVersion: PLUGIN_VERSION },
+			);
+
 			desk.harness = () => harness.value;
 			desk.starter = () => starter.value;
 			desk.settings = () => settings.value;
+			desk.held = () => held.value;
 			desk.widgetMcp = () => widgetMcp;
+			desk.subagentMcp = () => subagentMcp;
 			const timer = setInterval(() => {
 				for (const [providerId, readStatus] of providerStatus) {
 					if (readStatus() !== "signedIn") {
-						evictChatsForProvider(chats, steps, providerId, widgetMcp);
+						evictChatsForProvider(chats, steps, providerId, desk);
 					}
 				}
 				const working = [...chats.values()].some(({ chat }) => chat.working) ? 1 : 0;
@@ -274,13 +331,14 @@ function serveNativeAcpProvider(host: FacetHost<PiRoamPrincipal>, self: FacetSel
 			} finally {
 				clearInterval(timer);
 				desk.widgetMcp = () => undefined;
+				desk.subagentMcp = () => undefined;
 				for (const { chat, idle } of chats.values()) {
 					if (idle) clearTimeout(idle);
 					chat.close();
 				}
 				chats.clear();
 				steps.clear();
-				await widgetMcp.close();
+				await Promise.all([widgetMcp.close(), subagentMcp.close()]);
 			}
 		});
 
@@ -301,7 +359,7 @@ function serveNativeAcpProvider(host: FacetHost<PiRoamPrincipal>, self: FacetSel
 				});
 				// P1-3: If this provider signed out or lost readiness, immediately evict all cached warm chats.
 				if (ref.info.value.status !== "signedIn") {
-					evictChatsForProvider(chats, steps, thing, desk.widgetMcp());
+					evictChatsForProvider(chats, steps, thing, desk);
 				}
 			}
 			// Evict cached chats for any removed provider thing.
@@ -312,7 +370,7 @@ function serveNativeAcpProvider(host: FacetHost<PiRoamPrincipal>, self: FacetSel
 					kept.chat.close();
 					chats.delete(chatKey);
 					evictStepsForPrefix(steps, `${chatKey}:`);
-					revokeIfNoChatsLeft(chats, chatKey, desk.widgetMcp());
+					revokeIfNoChatsLeft(chats, chatKey, desk);
 				}
 			}
 			if (things.length === 0) return {};
@@ -372,7 +430,7 @@ function createNativeProvider(
 			if (checkValue(LaunchPayload, rawLaunch) !== undefined) {
 				// P1-3: Close any warm process cached for this conversation if authorization/launch failed.
 				if (conversation !== undefined) {
-					evictChatsForConversation(chats, steps, conversation, desk.widgetMcp());
+					evictChatsForConversation(chats, steps, conversation, desk);
 				}
 				throw new Error("Antigravity ACP is not configured or not authorized for this session.");
 			}
@@ -394,20 +452,31 @@ function createNativeProvider(
 			const targetLoc = location ?? Object.values(harness.locations.value)[0];
 			const deviceLaunch = targetLoc ? resolveDeviceLaunch(launch, targetLoc.machine) : undefined;
 			const widgetMcp = desk.widgetMcp();
+			const subagentMcp = desk.subagentMcp();
 			const wantWidgetsMcp =
 				conversation !== undefined &&
 				deviceLaunch?.isLocal === true &&
 				widgetMcp !== undefined &&
 				isWidgetsAllowedForConversation(desk.settings(), String(conversation));
+			const wantSubagentsMcp =
+				conversation !== undefined &&
+				deviceLaunch?.isLocal === true &&
+				subagentMcp !== undefined &&
+				isSubagentsAllowedForConversation(desk.settings(), desk.held(), String(conversation));
 
-			if (kept !== undefined && (kept.folder !== location?.folder || kept.widgetsMcpEnabled !== wantWidgetsMcp)) {
+			if (
+				kept !== undefined &&
+				(kept.folder !== location?.folder ||
+					kept.widgetsMcpEnabled !== wantWidgetsMcp ||
+					kept.subagentsMcpEnabled !== wantSubagentsMcp)
+			) {
 				if (kept.idle) clearTimeout(kept.idle);
 				await kept.chat.stop();
 				kept.chat.close();
 				evictStepsForPrefix(steps, `${key}:`);
 				if (conversation !== undefined) {
 					chats.delete(key);
-					revokeIfNoChatsLeft(chats, key, widgetMcp);
+					revokeIfNoChatsLeft(chats, key, desk);
 				}
 				kept = undefined;
 			}
@@ -437,12 +506,18 @@ function createNativeProvider(
 						? prior.responseId?.slice(prefix.length)
 						: undefined;
 
-				const mcpServers =
-					wantWidgetsMcp && conversation !== undefined && widgetMcp !== undefined
-						? [await widgetMcp.ensureDescriptor(String(conversation))]
-						: [];
-				if (!wantWidgetsMcp && conversation !== undefined) {
-					widgetMcp?.revokeConversation(String(conversation));
+				const mcpServers: AcpMcpServer[] = [];
+				if (conversation !== undefined) {
+					if (wantWidgetsMcp) {
+						mcpServers.push(await widgetMcp.ensureDescriptor(String(conversation)));
+					} else {
+						widgetMcp?.revokeConversation(String(conversation));
+					}
+					if (wantSubagentsMcp) {
+						mcpServers.push(await subagentMcp.ensureDescriptor(String(conversation)));
+					} else {
+						subagentMcp?.revokeConversation(String(conversation));
+					}
 				}
 
 				const chat = new BridgeChat({
@@ -453,7 +528,13 @@ function createNativeProvider(
 					mcpServers,
 				});
 				if (resumeId && prior) chat.heard = prior.timestamp;
-				kept = { chat, folder: runFolder, widgetsMcpEnabled: wantWidgetsMcp, idle: undefined };
+				kept = {
+					chat,
+					folder: runFolder,
+					widgetsMcpEnabled: wantWidgetsMcp,
+					subagentsMcpEnabled: wantSubagentsMcp,
+					idle: undefined,
+				};
 				if (conversation !== undefined) chats.set(key, kept);
 			}
 
@@ -472,7 +553,7 @@ function createNativeProvider(
 						if (chats.get(key) === entry) {
 							chats.delete(key);
 							evictStepsForPrefix(steps, `${key}:`);
-							revokeIfNoChatsLeft(chats, key, desk.widgetMcp());
+							revokeIfNoChatsLeft(chats, key, desk);
 						}
 					}, IDLE_EVICT_MS);
 					entry.idle.unref?.();
@@ -708,28 +789,22 @@ function evictStepsForPrefix(steps: Map<string, BridgeStep>, prefix: string): vo
 	}
 }
 
-function revokeIfNoChatsLeft(
-	chats: Map<string, KeptChat>,
-	chatKey: string,
-	widgetMcp: WidgetMcpBridge | undefined,
-): void {
-	if (!widgetMcp) return;
+function revokeIfNoChatsLeft(chats: Map<string, KeptChat>, chatKey: string, desk: Desk): void {
 	const sep = chatKey.lastIndexOf("/");
 	if (sep <= 0) return;
 	const convId = chatKey.slice(0, sep);
 	if (convId === "plain") return;
 	const prefix = `${convId}/`;
-	for (const key of chats.keys()) {
-		if (key.startsWith(prefix)) return;
-	}
-	widgetMcp.revokeConversation(convId);
+	const remaining = [...chats].filter(([key]) => key.startsWith(prefix));
+	if (remaining.length === 0) desk.widgetMcp()?.revokeConversation(convId);
+	if (!remaining.some(([, kept]) => kept.subagentsMcpEnabled)) desk.subagentMcp()?.revokeConversation(convId);
 }
 
 function evictChatsForProvider(
 	chats: Map<string, KeptChat>,
 	steps: Map<string, BridgeStep>,
 	providerId: string,
-	widgetMcp: WidgetMcpBridge | undefined,
+	desk: Desk,
 ): void {
 	const suffix = `/${providerId}`;
 	for (const [key, kept] of chats) {
@@ -738,7 +813,7 @@ function evictChatsForProvider(
 		kept.chat.close();
 		chats.delete(key);
 		evictStepsForPrefix(steps, `${key}:`);
-		revokeIfNoChatsLeft(chats, key, widgetMcp);
+		revokeIfNoChatsLeft(chats, key, desk);
 	}
 }
 
@@ -746,7 +821,7 @@ function evictChatsForConversation(
 	chats: Map<string, KeptChat>,
 	steps: Map<string, BridgeStep>,
 	conversation: ConversationKey,
-	widgetMcp: WidgetMcpBridge | undefined,
+	desk: Desk,
 ): void {
 	const prefix = `${conversation}/`;
 	for (const [key, kept] of chats) {
@@ -756,7 +831,8 @@ function evictChatsForConversation(
 		chats.delete(key);
 		evictStepsForPrefix(steps, `${key}:`);
 	}
-	widgetMcp?.revokeConversation(String(conversation));
+	desk.widgetMcp()?.revokeConversation(String(conversation));
+	desk.subagentMcp()?.revokeConversation(String(conversation));
 }
 
 function parseJsonSafe(raw: string | undefined): unknown {
